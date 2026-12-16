@@ -6,11 +6,11 @@
       "mode": "row-based"
     },
     "baseColumnName": "qid_propose",
-    "expression": "grel:if(isNull(cell.recon), \"\", if(isNull(cell.recon.match), \"AUCUN\", cell.recon.match.id))",
+    "expression": "grel:if(isNull(cell.recon), if(isBlank(value), \"\", \"RETIRE\"), if(isNull(cell.recon.match), \"AUCUN\", cell.recon.match.id))",
     "onError": "set-to-blank",
     "newColumnName": "qid_final",
     "columnInsertIndex": 12,
-    "description": "Crée qid_final : le QID de la fiche retenue (la proposition si vous n'avez rien changé), AUCUN si vous avez rejeté la proposition, vide s'il n'y avait pas de proposition"
+    "description": "Crée qid_final : le QID de la fiche retenue (la proposition si vous n'avez rien changé), AUCUN si vous avez rejeté la proposition, RETIRE si vous avez utilisé « Ne pas réconcilier la cellule » (compte aussi comme un rejet), vide s'il n'y avait pas de proposition"
   },
   {
     "op": "core/column-addition",

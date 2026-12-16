@@ -77,12 +77,13 @@ OpenRefine connaît Wikidata en anglais. Pour avoir les descriptions en françai
 | **exemple_1**, **exemple_2** | deux phrases du corpus où le nom apparaît, pour comprendre de qui ou de quoi on parle |
 | **qid_propose**, **label_wikidata**, **description_wikidata** | la fiche Wikidata proposée par le programme, avec son nom et sa description |
 | **confiance** | `high` quand le programme est sûr, `medium` quand il a un doute, `low` quand c'est une simple piste |
+| **avis_ia**, **avis_ia_raison** | quand elles sont présentes : l'avis d'une pré-relecture automatique (une IA) sur les propositions `high` et `medium` : `ok`, `rejet` ou `doute`, avec une raison courte. Ce n'est qu'un avis, qui peut se tromper (chapitre 6.8) |
 | **candidats** | d'autres fiches envisagées |
-| **local_id**, **isni** | quand la personne est déjà dans le fichier des personnes du projet (auteurs, imprimeurs, libraires) : ces lignes sont presque toujours bonnes |
+| **local_id**, **isni** | quand la personne est rattachée au fichier des personnes du projet (auteurs, imprimeurs, libraires). Ces rattachements viennent de l'annotation automatique et sont parfois faux (saint Augustin rattaché à un imprimeur, par exemple) : vérifiez-les comme le reste |
 | **statut** | `nouveau` si vous voyez cette ligne pour la première fois, `modifié` si le libellé ou la proposition a changé depuis le lot précédent, `inchangé` sinon |
 | **decision**, **qid_corrige**, **fusion_vers**, **label_corrige**, **type_corrige**, **commentaire**, **qui**, **date** | les colonnes où vos décisions vont s'inscrire (le plus souvent automatiquement, voir plus loin) |
 
-Le tableau est large. Pour y voir clair, masquez les colonnes dont vous n'avez pas besoin : cliquez sur le triangle de la colonne **Toutes** (tout à gauche), **Masquer / Afficher → Masquer toutes les colonnes**, puis cliquez sur les petits triangles bleus pour faire réapparaître seulement *id*, *label*, *mentions*, *exemple_1*, *qid_propose*, *label_wikidata*, *description_wikidata* et *confiance*. Rien n'est supprimé : les colonnes masquées restent dans le fichier.
+Le tableau est large. Pour y voir clair, masquez les colonnes dont vous n'avez pas besoin : cliquez sur le triangle de la colonne **Toutes** (tout à gauche), **Masquer / Afficher → Masquer toutes les colonnes**, puis cliquez sur les petits triangles bleus pour faire réapparaître seulement *id*, *label*, *mentions*, *exemple_1*, *qid_propose*, *label_wikidata*, *description_wikidata*, *confiance* et, si elle existe, *avis_ia*. Rien n'est supprimé : les colonnes masquées restent dans le fichier.
 
 ![Les colonnes utiles, le reste masqué](img/05-colonnes-utiles.png)
 
@@ -145,7 +146,12 @@ Astuce : avant de valider une personne, regardez les dates dans sa description. 
 
 ### 6.3 La proposition est fausse et il n'y a pas de bonne fiche : rejetez
 
-Cliquez sur **Choisir une nouvelle correspondance**, puis sur **Chercher une correspondance**, et dans la fenêtre cliquez sur **Ne pas réconcilier la cellule**. Le lien bleu disparaît : le programme comprendra qu'il ne doit inscrire aucune fiche Wikidata pour cette entité. Vous pouvez expliquer pourquoi dans la colonne **commentaire** (double-cliquez dans la cellule, ou cliquez sur **éditer**).
+Deux gestes possibles, qui donnent le même résultat :
+
+- le plus rapide : cliquez sur **Choisir une nouvelle correspondance** et ne choisissez rien. Le lien bleu disparaît, les candidats restent affichés ;
+- ou : **Choisir une nouvelle correspondance**, puis **Chercher une correspondance**, et dans la fenêtre **Ne pas réconcilier la cellule**. Le QID reste écrit en noir, sans lien.
+
+Dans les deux cas, le programme comprendra qu'il ne doit inscrire aucune fiche Wikidata pour cette entité (la recette de fin de lot écrit `AUCUN` ou `RETIRE` dans **qid_final**, chapitre 9). Vous pouvez expliquer pourquoi dans la colonne **commentaire** (double-cliquez dans la cellule, ou cliquez sur **éditer**).
 
 N'utilisez jamais **Créer un nouvel élément** : cela ne crée rien dans Wikidata et le programme ne saurait pas quoi en faire.
 
@@ -166,6 +172,27 @@ Cliquez sur le triangle de la colonne **qid_propose**, puis **Réconcilier → F
 ![La facette « Par avis »](img/15-facette-jugement.png)
 
 Vous pouvez aussi filtrer sur la colonne **confiance** : triangle de la colonne, **Facette → Facette textuelle**, puis cliquez sur *medium* pour relire d'abord les propositions les moins sûres.
+
+### 6.7 Une ligne sans proposition : lui donner une fiche
+
+Quand **qid_propose** est vide, il n'y a pas de lien à corriger : OpenRefine ne permet pas de « réconcilier » une cellule vide. Deux cas :
+
+- **La même entité existe sur une autre ligne qui a la bonne fiche** (par exemple *Lomenii* sans proposition, *Lomenius* avec la bonne fiche) : donnez aux deux lignes le même **label_corrige** (chapitre 7). Elles seront fusionnées et garderont la fiche de *Lomenius*. C'est la méthode la plus sûre.
+- **Sinon** : cherchez l'entité sur <https://www.wikidata.org>, copiez son identifiant (la lettre Q suivie de chiffres, en haut de la page de la fiche), puis tapez-le dans la colonne **qid_corrige** de la ligne et tapez `corriger` dans la colonne **decision** (faites réapparaître ces deux colonnes au besoin).
+
+Si vous faites les deux (une fiche tapée **et** un regroupement par label_corrige), la fiche tapée passe à la ligne conservée quand celle-ci n'en a pas. Si la ligne conservée a une **autre** fiche, la fusion n'est pas faite et le responsable est averti à l'import : choisissez alors une seule fiche pour tout le groupe.
+
+### 6.8 L'avis de l'IA (pré-relecture)
+
+Certains lots arrivent avec les colonnes **avis_ia** et **avis_ia_raison**. Avant votre relecture, une intelligence artificielle a donné son avis sur chaque proposition `high` ou `medium`, d'après le libellé, l'exemple et la description Wikidata :
+
+- `ok` : la proposition lui semble juste ;
+- `rejet` : elle lui semble fausse (homonyme, mauvaise époque, nom commun pris pour un nom propre…), la raison est dans **avis_ia_raison** ;
+- `doute` : elle ne peut pas trancher.
+
+Pour vous en servir : triangle de la colonne **avis_ia**, **Facette → Facette textuelle**. Commencez par les `rejet` et les `doute` : ce sont les lignes où une erreur est la plus probable. Les `ok` se relisent plus vite, mais **se relisent quand même** : l'IA se trompe aussi, surtout sur les homonymes et les personnages peu connus.
+
+L'avis de l'IA ne décide rien : seul ce que vous faites dans OpenRefine (valider, corriger, rejeter, étoile, drapeau) compte. Une ligne `rejet` que vous laissez telle quelle garde la proposition.
 
 ## 7. Regrouper les doublons et corriger les libellés
 
@@ -189,7 +216,7 @@ Attention : cet outil propose, il ne décide pas. Dans l'exemple ci-dessus, il r
 
 ## 9. Finir le lot et le rendre
 
-1. **Recette de fin de lot.** Comme au chapitre 5 : **Défaire / Refaire → Appliquer…**, collez le contenu de `recettes/fin_de_lot.json`, **Suivant »**, **Effectuer les opérations**. La recette ajoute quatre colonnes que le programme lira : **qid_final** (la fiche retenue : la proposition si vous n'avez rien changé, `AUCUN` si vous avez rejeté la proposition, vide s'il n'y avait pas de proposition), **qid_juge** (comment la fiche a été retenue : `mass` si vous l'avez laissée telle quelle, `single` ou `similar` si vous l'avez choisie vous-même), **supprimer** (vos étoiles) et **doute** (vos drapeaux). Elle efface aussi les libellés corrigés que vous n'avez pas modifiés.
+1. **Recette de fin de lot.** Comme au chapitre 5 : **Défaire / Refaire → Appliquer…**, collez le contenu de `recettes/fin_de_lot.json`, **Suivant »**, **Effectuer les opérations**. La recette ajoute quatre colonnes que le programme lira : **qid_final** (la fiche retenue : la proposition si vous n'avez rien changé, `AUCUN` ou `RETIRE` si vous avez rejeté la proposition, vide s'il n'y avait pas de proposition), **qid_juge** (comment la fiche a été retenue : `mass` si vous l'avez laissée telle quelle, `single` ou `similar` si vous l'avez choisie vous-même), **supprimer** (vos étoiles) et **doute** (vos drapeaux). Elle efface aussi les libellés corrigés que vous n'avez pas modifiés.
 
 ![La colonne qid_final est calculée par la recette](img/18-colonne-qid-final.png)
 
@@ -234,6 +261,7 @@ Attention : cet outil propose, il ne décide pas. Dans l'exemple ci-dessus, il r
 - **Je me suis trompé.** Onglet **Défaire / Refaire** : cliquez sur l'étape précédente pour revenir en arrière. Tout est réversible.
 - **L'aperçu Wikidata ne s'affiche pas.** Voyez la fin du chapitre 5.
 - **Je ne trouve pas l'entité dans Wikidata.** Essayez une autre graphie, le nom en latin, le prénom seul. Si vraiment rien : rejetez (chapitre 6.3) et expliquez en commentaire.
+- **Une même ligne mélange plusieurs personnes** (par exemple *Angélique* avec des dizaines de variantes : *mère Agnès*, *sœur Marie*…). C'est une erreur de l'annotation automatique, qu'on ne peut pas réparer en séparant la ligne dans OpenRefine. Mettez un **drapeau**, ne donnez pas de fiche, ne fusionnez pas, et notez en commentaire les personnes que vous reconnaissez.
 - **Deux lignes sont la même entité mais dans deux lots différents.** Écrivez dans **fusion_vers** l'identifiant de l'entité à conserver (par exemple `person-000012`), que vous trouverez dans l'autre lot.
 - **Le fichier est très gros.** Affichez 50 ou 100 lignes par page (lien **Afficher** au-dessus du tableau) et utilisez les facettes du chapitre 6.6.
 - **J'ai fermé sans exporter.** Rouvrez OpenRefine, **Ouvrir un projet**, cliquez sur votre lot : tout est là.

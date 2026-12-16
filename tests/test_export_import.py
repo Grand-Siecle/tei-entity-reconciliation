@@ -258,6 +258,49 @@ class TestExport(Base):
         rows = read_csv(path, ";", "utf-8-sig")
         self.assertEqual(rows[0], LOT_COLUMNS)
 
+    def test_avis_columns(self):
+        reg = registered()
+        for c in reg:
+            c.setdefault("label_norm", c["label"].lower())
+        self.write_registered(reg)
+        withq = [c for c in reg if (c.get("rec") or {}).get("wikidata_qid")][0]
+        q = withq["rec"]["wikidata_qid"]
+        avis = {"%s|%s" % (withq["type"], withq["label_norm"]): {"qid": q, "avis": "rejet", "raison": "homonyme"}}
+        for c in reg:
+            if c is not withq:
+                avis["%s|%s" % (c["type"], c["label_norm"])] = {"qid": "Q999999", "avis": "ok"}
+        path = os.path.join(self.tmp, "avis.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(avis, f)
+        self.export("--avis", path)
+        name = "%s_lot01.csv" % withq["type"]
+        with open(os.path.join(self.out, name), encoding="utf-8") as f:
+            header = next(csv.reader(f))
+        i = header.index("confiance")
+        self.assertEqual(header[i + 1:i + 3], ["avis_ia", "avis_ia_raison"])
+        rows = {r["id"]: r for r in self.lot_rows(name)}
+        self.assertEqual((rows[withq["xmlid"]]["avis_ia"], rows[withq["xmlid"]]["avis_ia_raison"]),
+                         ("rejet", "homonyme"))
+        # a stale avis (other QID) is not shown
+        self.assertTrue(all(r["avis_ia"] in ("", "rejet") for r in rows.values()))
+
+    def test_no_avis_keeps_columns(self):
+        self.export()
+        with open(os.path.join(self.out, "person_lot01.csv"), encoding="utf-8") as f:
+            self.assertNotIn("avis_ia", next(csv.reader(f)))
+
+    def test_min_mentions_qid_keeps_proposals_below_threshold(self):
+        reg = registered()
+        self.write_registered(reg)
+        self.export("--min-mentions", "99", "--min-mentions-qid", "1")
+        ids = set()
+        for name in os.listdir(self.out):
+            if name.endswith(".csv") and name != "lots_manifest.csv":
+                ids |= {r["id"] for r in self.lot_rows(name)}
+        expected = {c["xmlid"] for c in reg if (c.get("rec") or {}).get("wikidata_qid")}
+        self.assertTrue(expected)
+        self.assertEqual(ids, expected)
+
     def test_lien_and_candidats(self):
         rows = {r["id"]: r for r in
                 export_lots.build_rows(registered(), {}, {"Q142": "France"})}
@@ -835,6 +878,120 @@ class TestRecipeRoundtrip(Base):
                          exp)
         self.assertEqual(self.run_import("person_lot01_relu_marie.csv",
                                          "--lot-complet"), exp)
+
+
+class TestKitFixes(Base):
+    """Three reviewer-kit bugs found on 2026-11-19 by replaying a review in
+    OpenRefine 3.10.1."""
+
+    # 1. "Ne pas reconcilier la cellule" clears the recon: qid_final RETIRE
+    def test_end_recipe_marks_cleared_cells(self):
+        path = os.path.join(ROOT, "relecteurs", "recettes", "fin_de_lot.json")
+        with open(path, encoding="utf-8") as f:
+            ops = json.load(f)
+        expr = [o for o in ops if o.get("newColumnName") == "qid_final"][0]["expression"]
+        self.assertIn('"RETIRE"', expr)
+        self.assertIn('"AUCUN"', expr)
+
+    def test_decide_retire_is_a_rejection(self):
+        d = import_curation.decide_row({"id": "p", "qid_propose": "Q1",
+                                        "qid_final": "RETIRE", "qid_juge": ""})
+        self.assertEqual((d["decision"], d["qid_corrige"]), ("corriger", ""))
+        # start recipe never applied: RETIRE carries no information
+        self.assertIsNone(import_curation.decide_row(
+            {"id": "p", "qid_propose": "Q1", "qid_final": "RETIRE"},
+            retire_ok=False))
+
+    def test_file_has_recon(self):
+        self.assertTrue(import_curation.file_has_recon(
+            [{"qid_final": "RETIRE"}, {"qid_final": "Q2", "qid_juge": "mass"}]))
+        self.assertFalse(import_curation.file_has_recon(
+            [{"qid_final": "RETIRE"}, {"qid_final": ""}]))
+
+    def import_rows(self, name, rows):
+        path = os.path.join(self.tmp, name)
+        cols = list(dict.fromkeys(recipe_columns() + [k for r in rows for k in r]))
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=cols, restval="")
+            w.writeheader()
+            w.writerows(rows)
+        if os.path.exists(self.cur):
+            os.remove(self.cur)
+        out = self.run_script("import_curation.py", path).stdout
+        cur = {k: (v["decision"], v["qid_corrige"], v["fusion_vers"])
+               for k, v in curation.load_curation(self.cur).items()} \
+            if os.path.exists(self.cur) else {}
+        return cur, out
+
+    def test_import_retire_rejects_only_when_recon_seen(self):
+        rows = [{"id": "person-000001", "type": "person", "qid_propose": "Q1",
+                 "qid_final": "RETIRE"},
+                {"id": "person-000002", "type": "person", "qid_propose": "Q2",
+                 "qid_final": "Q2", "qid_juge": "mass"}]
+        cur, _ = self.import_rows("person_lot01_relu.csv", rows)
+        self.assertEqual(cur.get("person-000001"), ("corriger", "", ""))
+        cur, out = self.import_rows("person_lot01_relu.csv", rows[:1])
+        self.assertNotIn("person-000001", cur)
+        self.assertIn("RETIRE", out)
+
+    # 2. a candidate chosen by hand: OpenRefine exports its NAME in qid_propose
+    def test_decide_proposal_read_from_lien_wikidata(self):
+        base = {"id": "p", "qid_propose": "Nicolas Poussin",
+                "lien_wikidata": "https://www.wikidata.org/wiki/Q41554",
+                "qid_juge": "single"}
+        d = import_curation.decide_row(dict(base, qid_final="Q41554"))
+        self.assertEqual((d["decision"], d["qid_corrige"]), ("ok", "Q41554"))
+        d = import_curation.decide_row(dict(base, qid_final="Q9"))
+        self.assertEqual((d["decision"], d["qid_corrige"]), ("corriger", "Q9"))
+
+    # 3. a row without proposal given a QID explicitly still joins its group
+    def merge(self, rows_in):
+        decided = [d for d in (import_curation.decide_row(r) for r in rows_in) if d]
+        warnings = []
+        out = {r["id"]: r for r in
+               import_curation.merge_label_groups(decided, rows_in, warnings)}
+        return out, warnings
+
+    def test_merge_explicit_corriger_without_proposal(self):
+        out, w = self.merge([
+            {"id": "a", "type": "person", "mentions": "5", "qid_propose": "Q1",
+             "label_corrige": "Lomenius"},
+            {"id": "b", "type": "person", "mentions": "2", "qid_propose": "",
+             "decision": "corriger", "qid_corrige": "Q1", "label_corrige": "Lomenius"},
+        ])
+        self.assertEqual((out["b"]["decision"], out["b"]["fusion_vers"]), ("fusionner", "a"))
+        self.assertEqual(w, [])
+
+    def test_merge_gives_qid_to_target_without_one(self):
+        out, w = self.merge([
+            {"id": "a", "type": "person", "mentions": "5", "qid_propose": "",
+             "label_corrige": "Lomenius"},
+            {"id": "b", "type": "person", "mentions": "2", "qid_propose": "",
+             "decision": "corriger", "qid_corrige": "Q7", "label_corrige": "Lomenius"},
+        ])
+        self.assertEqual((out["b"]["decision"], out["b"]["fusion_vers"]), ("fusionner", "a"))
+        self.assertEqual((out["a"]["decision"], out["a"]["qid_corrige"]), ("corriger", "Q7"))
+
+    def test_merge_refused_on_conflicting_qids(self):
+        out, w = self.merge([
+            {"id": "a", "type": "person", "mentions": "5", "qid_propose": "Q1",
+             "label_corrige": "Lomenius"},
+            {"id": "b", "type": "person", "mentions": "2", "qid_propose": "",
+             "decision": "corriger", "qid_corrige": "Q9", "label_corrige": "Lomenius"},
+        ])
+        self.assertEqual(out["b"]["decision"], "corriger")
+        self.assertEqual(len(w), 1)
+        self.assertIn("Q9", w[0])
+
+    def test_merge_untouched_proposals_do_not_block(self):
+        out, w = self.merge([
+            {"id": "a", "type": "person", "mentions": "5", "qid_propose": "Q1",
+             "label_corrige": "Lomenius"},
+            {"id": "b", "type": "person", "mentions": "2", "qid_propose": "Q2",
+             "label_corrige": "Lomenius"},
+        ])
+        self.assertEqual((out["b"]["decision"], out["b"]["fusion_vers"]), ("fusionner", "a"))
+        self.assertEqual(w, [])
 
 
 if __name__ == "__main__":

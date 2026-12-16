@@ -143,6 +143,8 @@ def api_get(params, ck):
             # erreur applicative maxlag (serveur surcharge) -> on patiente et on reessaie
             if isinstance(data, dict) and data.get("error", {}).get("code") == "maxlag":
                 data = None
+                print("  ! maxlag Wikidata, attente %.0f s" % (2.0 * (attempt + 1)),
+                      file=sys.stderr, flush=True)
                 time.sleep(2.0 * (attempt + 1))
                 continue
             time.sleep(0.02)
@@ -152,6 +154,8 @@ def api_get(params, ck):
             if e.code in (429, 503):
                 ra = e.headers.get("Retry-After")
                 wait = float(ra) if (ra and ra.isdigit()) else 1.5 * (attempt + 1)
+                print("  ! HTTP %d Wikidata (ralentir), attente %.0f s" % (e.code, min(wait, 10)),
+                      file=sys.stderr, flush=True)
                 time.sleep(min(wait, 10))
             else:
                 time.sleep(1.0 * (attempt + 1))

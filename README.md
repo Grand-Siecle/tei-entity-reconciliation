@@ -283,6 +283,11 @@ Everything a reviewer needs is in [`relecteurs/`](relecteurs/):
   (end of a lot, before exporting the CSV: adds `qid_final`, `qid_juge`, `supprimer`,
   `doute`).
 
+`export_lots.py --avis avis.json` adds two columns after `confiance`, `avis_ia` and
+`avis_ia_raison`: an optional automatic pre-review (`ok` / `rejet` / `doute` + reason)
+keyed by `type|label_norm`, shown only while its QID is still the proposal. It is a
+triage aid for reviewers (facet on `avis_ia`); `import_curation.py` ignores it.
+
 Reviewers return each lot renamed `<lot>_relu_<name>.csv`, with `_complet` at the end
 (`person_lot01_relu_marie_complet.csv`) when they reviewed the **whole** lot: only
 then does a proposal left as is count as `ok` (see the import rules below).
@@ -321,7 +326,9 @@ target, cycle…) never stop the build: they are reported.
    information only);
 4. **`qid_final`** (end recipe column, a QID or a Wikidata URL): `""` = no
    information; `AUCUN` = match rejected → `corriger` without QID (when a QID was
-   implied); a QID different from the implied one → `corriger` with that QID; equal
+   implied); `RETIRE` = the reviewer cleared the match ("Ne pas réconcilier la
+   cellule"), same as `AUCUN`, except in a file where no cell is reconciled at all
+   (start recipe never applied: ignored, with a warning); a QID different from the implied one → `corriger` with that QID; equal
    to `qid_propose` with no decision → `ok` **only if the judgement is explicit**:
    `qid_juge` = `single` / `similar` (the
    reviewer picked the candidate by hand; the start recipe matches every proposal
@@ -333,12 +340,18 @@ target, cycle…) never stop the build: they are reported.
 5. explicit `ok` / `corriger` / `doute` (`qid_corrige` alone → `corriger`);
 6. only `label_corrige` / `type_corrige` / `commentaire` → row kept, empty decision.
 
-An `ok` row records the accepted QID in `qid_corrige` (from `qid_final`, else
-`qid_propose`). Truthy = `true|1|oui|x|yes|vrai`. Rows of the same type sharing a
+The proposed QID is read from `qid_propose`, else from `lien_wikidata`: once a
+candidate is chosen by hand, OpenRefine's CSV export writes the match **name** in
+`qid_propose`, while `lien_wikidata` keeps the original QID.
+An `ok` row records the accepted QID in `qid_corrige` (from `qid_final`, else the
+proposed QID). Truthy = `true|1|oui|x|yes|vrai`. Rows of the same type sharing a
 non-empty `label_corrige` (across all imported files) are **merged** into the one with
-the most mentions (`fusionner` → that id), unless they carry an explicit decision; a
-row with an empty `label_corrige` joins such a group when its own `label` equals the
-group's `label_corrige`. When an id appears in several files, the last row carrying a
+the most mentions (`fusionner` → that id), unless they are starred, flagged, or carry
+an explicit `supprimer` / `doute` / `fusionner` decision (an explicit `ok` / `corriger`
+does not prevent the merge); a row with an empty `label_corrige` joins such a group
+when its own `label` equals the group's `label_corrige`. The QID a merged row was
+given (`ok` / `corriger`) passes to the kept row when that row has none; when the two
+QIDs differ the row is **not** merged and a warning is printed. When an id appears in several files, the last row carrying a
 non-empty decision wins (a row without one never overrides it) and a warning lists those
 ids. A new row replaces the **whole** existing curation row with the same id: a
 reviewer file without the `label_corrige` / `type_corrige` / `commentaire` columns

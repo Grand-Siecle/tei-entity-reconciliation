@@ -24,9 +24,15 @@ empreinte, le controle se rabat sur la mtime du manifeste (moins fiable).
 Les colonnes de decision sont pre-remplies depuis curation.csv (CURATION_CSV,
 sinon <REGISTERS_DIR>/curation.csv, sinon data/registers/curation.csv).
 
+--avis FICHIER.json (pre-relecture automatique, facultatif) : {"type|label_norm":
+{"qid", "avis": ok|rejet|doute, "raison"}} ; ajoute apres `confiance` les colonnes
+avis_ia et avis_ia_raison, remplies seulement si le QID juge est encore la
+proposition. Ce n'est qu'un avis : import_curation.py ignore ces colonnes.
+
 Usage :
   python3 scripts/export_lots.py [--out DIR] [--types person,place]
       [--min-mentions 2] [--max-rows 500] [--only-new] [--excel] [--force]
+      [--avis avis.json] [--min-mentions-qid N]
 
 stdlib uniquement.
 """
@@ -54,6 +60,17 @@ LOT_COLUMNS = [
     "lien_wikidata", "local_id", "isni", "naissance", "deces", "pays",
     "statut", "decision", "qid_corrige", "fusion_vers", "label_corrige",
     "type_corrige", "commentaire", "qui", "date"]
+AVIS_COLUMNS = ["avis_ia", "avis_ia_raison"]
+
+
+def lot_columns(with_avis=False):
+    """LOT_COLUMNS, with the AI pre-review columns after `confiance`."""
+    if not with_avis:
+        return list(LOT_COLUMNS)
+    i = LOT_COLUMNS.index("confiance") + 1
+    return LOT_COLUMNS[:i] + AVIS_COLUMNS + LOT_COLUMNS[i:]
+
+
 CURATION_FIELDS = ["decision", "qid_corrige", "fusion_vers", "label_corrige",
                    "type_corrige", "commentaire", "qui", "date"]
 STATUTS = ["nouveau", "modifié", "inchangé"]
@@ -79,10 +96,13 @@ def status_for(xmlid, sig, state):
     return "inchangé" if prev.get("sig") == sig else "modifié"
 
 
-def build_rows(registered, curation, labels):
-    """One dict per cluster, keys in LOT_COLUMNS order. `statut` is left
-    empty (computed by the caller against lots_state.json). Sorted by
-    (type, -mentions, label)."""
+def build_rows(registered, curation, labels, avis=None):
+    """One dict per cluster, keys in lot_columns(avis is not None) order.
+    `statut` is left empty (computed by the caller against lots_state.json).
+    `avis`: {"type|label_norm": {"qid", "avis", "raison"}} pre-review, used
+    only when its QID is still the proposal. Sorted by (type, -mentions,
+    label)."""
+    columns = lot_columns(avis is not None)
     rows = []
     for c in registered:
         rec = c.get("rec") or {}
@@ -117,7 +137,12 @@ def build_rows(registered, curation, labels):
         }
         for k in CURATION_FIELDS:
             row[k] = _s(cur.get(k))
-        rows.append({k: row[k] for k in LOT_COLUMNS})
+        if avis is not None:
+            a = avis.get("%s|%s" % (_s(c.get("type")), _s(c.get("label_norm")))) or {}
+            ok = bool(qid) and _s(a.get("qid")) == qid
+            row["avis_ia"] = _s(a.get("avis")) if ok else ""
+            row["avis_ia_raison"] = _s(a.get("raison")) if ok else ""
+        rows.append({k: row[k] for k in columns})
     rows.sort(key=lambda r: (r["type"], -int(r["mentions"] or 0), r["label"]))
     return rows
 
@@ -187,7 +212,7 @@ def record_import(path):
     _save_sidecar(side, data)
 
 
-def write_lots(rows, out_dir, max_rows, excel, force=False):
+def write_lots(rows, out_dir, max_rows, excel, force=False, columns=None):
     """Write <type>_lotNN.csv files (max_rows each) and lots_manifest.csv.
 
     Lots are edited in place by reviewers, so only the files listed in the
@@ -253,7 +278,8 @@ def write_lots(rows, out_dir, max_rows, excel, force=False):
             name = "%s_lot%02d.csv" % (_safe(typ), n)
             path = os.path.join(out_dir, name)
             with open(path, "w", encoding=enc, newline="") as f:
-                w = csv.DictWriter(f, fieldnames=LOT_COLUMNS, delimiter=delim)
+                w = csv.DictWriter(f, fieldnames=columns or LOT_COLUMNS,
+                                   delimiter=delim)
                 w.writeheader()
                 w.writerows(chunk)
             paths.append(path)
@@ -287,6 +313,10 @@ def main(argv=None):
     ap.add_argument("--types", default="",
                     help="types a exporter, separes par des virgules")
     ap.add_argument("--min-mentions", type=int, default=2)
+    ap.add_argument("--min-mentions-qid", type=int, default=None,
+                    help="seuil de mentions pour les entites qui ont une proposition "
+                         "Wikidata (defaut : --min-mentions) ; permet de garder relisibles "
+                         "des propositions sous le seuil general")
     ap.add_argument("--max-rows", type=int, default=500)
     ap.add_argument("--only-new", action="store_true",
                     help="n'exporter que les lignes nouveau/modifié")
@@ -294,6 +324,8 @@ def main(argv=None):
                     help="separateur ';' et BOM utf-8 (Excel FR)")
     ap.add_argument("--force", action="store_true",
                     help="remplacer les lots meme s'ils ont ete modifies")
+    ap.add_argument("--avis", default="",
+                    help="pre-relecture automatique (JSON) : colonnes avis_ia")
     a = ap.parse_args(argv)
 
     reg_path = os.path.join(OUT_DIR, "entities_registered.json")
@@ -306,19 +338,28 @@ def main(argv=None):
     cur = curation_mod.load_curation(CURATION_CSV)
 
     types = {t.strip() for t in a.types.split(",") if t.strip()}
+    min_qid = a.min_mentions if a.min_mentions_qid is None else a.min_mentions_qid
+
+    def wanted(c):
+        m = int(c.get("mentions") or 0)
+        has_qid = bool((c.get("rec") or {}).get("wikidata_qid"))
+        return m >= a.min_mentions or (has_qid and m >= min_qid)
     selected = [c for c in registered
-                if (not types or c.get("type") in types)
-                and int(c.get("mentions") or 0) >= a.min_mentions]
+                if (not types or c.get("type") in types) and wanted(c)]
     sigs = {c.get("xmlid"): signature(c) for c in selected}
 
-    rows = build_rows(selected, cur, labels)
+    avis = _load_json(a.avis, {}) if a.avis else None
+    if a.avis and not os.path.exists(a.avis):
+        print("AVERTISSEMENT : %s introuvable, colonnes avis_ia vides" % a.avis)
+    rows = build_rows(selected, cur, labels, avis)
     for r in rows:
         r["statut"] = status_for(r["id"], sigs[r["id"]], state)
     if a.only_new:
         rows = [r for r in rows if r["statut"] != "inchangé"]
 
     try:
-        paths = write_lots(rows, a.out, a.max_rows, a.excel, force=a.force)
+        paths = write_lots(rows, a.out, a.max_rows, a.excel, force=a.force,
+                           columns=lot_columns(avis is not None))
     except LotsEditedError as e:
         print("ERREUR : %s" % e, file=sys.stderr)
         return 1

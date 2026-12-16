@@ -13,7 +13,10 @@ de lot : colonnes qid_final, qid_juge, supprimer, doute). Ordre de decision
      un QID de qid_final different du QID implique est garde dans qid_corrige,
      pour information) ;
   4. `qid_final` (recette OpenRefine : "" = pas de correspondance, "AUCUN" =
-     match rejete, QID = correspondance) ; QID implique = qid_corrige si la
+     match rejete, "RETIRE" = reconciliation retiree de la cellule par
+     "Ne pas reconcilier la cellule", traite comme AUCUN sauf si aucune ligne
+     du fichier n'est reconciliee (recette de debut non appliquee : ignore,
+     avec avertissement), QID = correspondance) ; QID implique = qid_corrige si la
      decision est corriger, sinon qid_propose : "" -> aucune information ;
      AUCUN -> corriger sans QID si un QID etait implique ; QID different du
      QID implique -> corriger avec ce QID ; egal a qid_propose sans decision
@@ -27,10 +30,17 @@ de lot : colonnes qid_final, qid_juge, supprimer, doute). Ordre de decision
      decision vide.
 (vrai = true|1|oui|x|yes|vrai). Une ligne `ok` inscrit le QID accepte dans
 qid_corrige (le build ne l'asserte que s'il est encore la proposition).
+QID propose = celui de `qid_propose`, sinon celui de `lien_wikidata` : apres
+un choix de fiche a la main, l'export CSV d'OpenRefine ecrit le NOM de la
+fiche dans qid_propose, lien_wikidata garde le QID d'origine.
 Les lignes d'un meme type partageant un `label_corrige` non vide (sur
 l'ensemble des fichiers importes) sont fusionnees dans celle qui a le plus de
-mentions (sauf decision explicite) ; une ligne sans label_corrige rejoint le
-groupe dont le label_corrige est egal a son propre `label`.
+mentions, sauf etoile, drapeau ou decision explicite supprimer / doute /
+fusionner (une decision explicite ok / corriger ne l'empeche pas) ; une ligne
+sans label_corrige rejoint le groupe dont le label_corrige est egal a son
+propre `label`. Le QID retenu d'une ligne fusionnee passe a la cible si
+celle-ci n'en a pas ; si les deux ont des QID differents, la ligne n'est pas
+fusionnee (avertissement).
 Un id present dans plusieurs fichiers : la derniere ligne portant une
 decision non vide l'emporte (avertissement) ; sinon la derniere ligne.
 Apres l'ecriture, l'empreinte sha256 de chaque fichier importe est notee dans
@@ -96,6 +106,24 @@ def _qid(v):
     return m.group(0).upper() if m else ""
 
 
+def _proposed(row):
+    """QID proposed at export: qid_propose, else lien_wikidata (OpenRefine
+    exports the match NAME in qid_propose once a candidate was chosen by
+    hand; lien_wikidata keeps the original QID)."""
+    return _qid(row.get("qid_propose")) or _qid(row.get("lien_wikidata"))
+
+
+def file_has_recon(rows):
+    """True when at least one row of an OpenRefine export carries a
+    reconciliation (a QID or AUCUN in qid_final, or a qid_juge judgement):
+    the start recipe was applied, so a RETIRE cell is a real rejection."""
+    for r in rows:
+        raw = (r.get("qid_final") or "").strip()
+        if _qid(raw) or raw.upper() == "AUCUN" or (r.get("qid_juge") or "").strip():
+            return True
+    return False
+
+
 def _explicit(row):
     """Decision taken by hand in the input row (decision column, fusion_vers,
     star or flag). Such rows are never turned into `fusionner` by a
@@ -126,7 +154,7 @@ def _judged(row):
     return (row.get("qid_juge") or "").strip().lower() not in MASS_JUDGEMENTS
 
 
-def _decide(row, out, complete=False):
+def _decide(row, out, complete=False, retire_ok=True):
     """Decision for one input row, controller ruling order (see module doc)."""
     g = lambda k: (row.get(k) or "").strip()  # noqa: E731
     explicit = g("decision").lower()
@@ -137,7 +165,7 @@ def _decide(row, out, complete=False):
     # 2. fusionner
     if explicit == "fusionner" or (not explicit and out["fusion_vers"]):
         return "fusionner"
-    proposed = _qid(g("qid_propose"))
+    proposed = _proposed(row)
     if explicit == "corriger":
         implied = out["qid_corrige"]
     elif explicit in ("ok", "doute", ""):
@@ -154,7 +182,7 @@ def _decide(row, out, complete=False):
         return "doute"
     # 4. qid_final (OpenRefine: "" no match, AUCUN rejected, QID matched)
     if has_final:
-        if raw.upper() == "AUCUN":
+        if raw.upper() == "AUCUN" or (raw.upper() == "RETIRE" and retire_ok):
             if implied:
                 out["qid_corrige"] = ""
                 return "corriger"
@@ -172,11 +200,13 @@ def _decide(row, out, complete=False):
     return ""
 
 
-def decide_row(row, complete=False):
+def decide_row(row, complete=False, retire_ok=True):
     """Turn one edited lot / OpenRefine row into a curation row (keys =
     curation.COLUMNS), or None when nothing was decided (no decision and no
     label_corrige / type_corrige / commentaire). `complete`: the row comes
-    from a lot declared fully reviewed (see _decide).
+    from a lot declared fully reviewed (see _decide). `retire_ok`: a
+    qid_final RETIRE counts as a rejection (False when the file has no
+    reconciled cell at all, see file_has_recon).
     An `ok` row records the accepted QID in qid_corrige (from qid_final, else
     qid_propose) when it is empty.
     Raises ValueError on an unknown decision value."""
@@ -189,14 +219,14 @@ def decide_row(row, complete=False):
     decision = (row.get("decision") or "").strip().lower()
     if decision not in curation_mod.DECISIONS:
         raise ValueError("decision inconnue %r pour %s" % (decision, out["id"]))
-    out["decision"] = _decide(row, out, complete)
+    out["decision"] = _decide(row, out, complete, retire_ok)
     if out["decision"] == "ok":
         final = _qid(row.get("qid_final"))
         if final and _judged(row):
             # an explicit re-judgement replaces a stale pre-filled QID
             out["qid_corrige"] = final
         elif not out["qid_corrige"]:
-            out["qid_corrige"] = final or _qid(row.get("qid_propose"))
+            out["qid_corrige"] = final or _proposed(row)
     if out["decision"] or out["label_corrige"] or out["type_corrige"] \
             or out["commentaire"]:
         return out
@@ -216,13 +246,40 @@ def _int(v):
         return 0
 
 
-def merge_label_groups(decided, rows_in):
+BLOCKING_DECISIONS = ("supprimer", "doute", "fusionner")
+
+
+def _blocks_merge(row):
+    """Star, flag, fusion_vers or an explicit supprimer / doute / fusionner
+    decision keep a row out of a label_corrige merge; an explicit ok /
+    corriger does not (it only brings a QID, see merge_label_groups)."""
+    if (row.get("fusion_vers") or "").strip():
+        return True
+    if (row.get("decision") or "").strip().lower() in BLOCKING_DECISIONS:
+        return True
+    return any(truthy(row.get(k)) for k in ("supprimer", "starred", "doute",
+                                             "flagged"))
+
+
+def _decided_qid(decided_row):
+    """QID retained by an ok / corriger decision ("" for a rejection), None
+    when the row is not decided by a QID (untouched, doute, supprimer...)."""
+    if decided_row and decided_row.get("decision") in ("ok", "corriger"):
+        return decided_row.get("qid_corrige") or ""
+    return None
+
+
+def merge_label_groups(decided, rows_in, warnings=None):
     """Rows of the same type sharing a non-empty label_corrige are merged
     into the one with most mentions: the others become `fusionner` -> target
-    unless they carry an explicit decision. A row with an empty label_corrige
-    joins a group by its own `label` when the group has a member whose
-    label_corrige equals that label (normalized). Returns the full decided
-    list (sorted by id), including the generated fusionner rows."""
+    unless _blocks_merge. A row with an empty label_corrige joins a group by
+    its own `label` when the group has a member whose label_corrige equals
+    that label (normalized). A merged row's QID decided ok / corriger goes
+    to the target when the target has none (no decided QID, no proposal);
+    when it differs from the target's QID (decided, else its untouched
+    proposal) the row is not merged and a message is appended to `warnings` (printed when
+    None). Returns the full decided list (sorted by id), including the
+    generated fusionner rows."""
     by_id = {r["id"]: dict(r) for r in decided if r}
     groups = {}
     unlabelled = []
@@ -245,9 +302,29 @@ def merge_label_groups(decided, rows_in):
                         key=lambda r: (-_int(r.get("mentions")),
                                        r.get("id", "").strip()))[0]
         tid = target["id"].strip()
-        for rid, r in members.items():
-            if rid == tid or _explicit(r):
+        for rid, r in sorted(members.items()):
+            if rid == tid or _blocks_merge(r):
                 continue
+            mq = _decided_qid(by_id.get(rid))
+            td = by_id.get(tid)
+            tq = _decided_qid(td)
+            if tq is None and not (td and td.get("decision")):
+                tq = _proposed(target)      # untouched target: its proposal
+            if mq and tq and mq != tq:
+                msg = ("fusion de %s vers %s non faite : QID differents (%s / %s) ;"
+                       " donner le meme QID ou un label_corrige different"
+                       % (rid, tid, mq, tq))
+                if warnings is None:
+                    print("AVERTISSEMENT : " + msg)
+                else:
+                    warnings.append(msg)
+                continue
+            if mq and tq == "" and not _blocks_merge(target):
+                trow = by_id.get(tid) or decide_row(target) or dict.fromkeys(
+                    curation_mod.COLUMNS, "")
+                trow.update(id=tid, type=trow.get("type") or (target.get("type") or "").strip(),
+                            decision="corriger", qid_corrige=mq)
+                by_id[tid] = trow
             row = by_id.get(rid) or decide_row(r) or dict.fromkeys(
                 curation_mod.COLUMNS, "")
             row.update(id=rid, decision="fusionner", fusion_vers=tid,
@@ -317,7 +394,15 @@ def main(argv=None):
             print("ERREUR : fichier introuvable : %s" % path, file=sys.stderr)
             return 2
         complete = a.lot_complet or is_complete_file(path)
-        for r in read_any_csv(path):
+        file_rows = read_any_csv(path)
+        retire_ok = file_has_recon(file_rows)
+        n_retire = sum(1 for r in file_rows
+                       if (r.get("qid_final") or "").strip().upper() == "RETIRE")
+        if n_retire and not retire_ok:
+            print("AVERTISSEMENT : %s : %d qid_final RETIRE ignores, aucune cellule "
+                  "n'est reconciliee dans ce fichier (recette de debut de lot "
+                  "non appliquee ?)" % (path, n_retire))
+        for r in file_rows:
             rid = (r.get("id") or "").strip()
             if not rid:
                 continue
@@ -333,7 +418,7 @@ def main(argv=None):
             if path not in files_of[rid]:
                 files_of[rid].append(path)
             try:
-                d = decide_row(r, complete)
+                d = decide_row(r, complete, retire_ok)
             except ValueError as e:
                 print("AVERTISSEMENT : %s (%s) ligne ignoree" % (e, path))
                 errors += 1
